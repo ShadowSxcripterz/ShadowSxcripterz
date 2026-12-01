@@ -3223,7 +3223,7 @@ track({Disconnect = noclipRestore})   -- kembalikan CanCollide saat hub di-unloa
 end
 
 -- ========== PART ESP MANAGER (separate floating window) ==========
-do
+local function initPartESPManager()
     local profiles = {} -- [partName] = {Chams=true, Name=true, Line=false}
     local activeVisuals = setmetatable({}, {__mode = "k"})
     local finderOn, loopOn, selectedName = false, true, nil
@@ -3623,6 +3623,9 @@ do
         if launcher then launcher:Destroy() end
     end})
 end
+
+local partEspOk, partEspErr = pcall(initPartESPManager)
+if not partEspOk then warn("[NovaXHub] Part ESP Manager failed: " .. tostring(partEspErr)) end
 
 -- ========== UNLOAD ==========
 unloadHub = function()
