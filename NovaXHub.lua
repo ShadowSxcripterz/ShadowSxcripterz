@@ -3222,6 +3222,408 @@ end))
 track({Disconnect = noclipRestore})   -- kembalikan CanCollide saat hub di-unload
 end
 
+-- ========== PART ESP MANAGER (separate floating window) ==========
+do
+    local profiles = {} -- [partName] = {Chams=true, Name=true, Line=false}
+    local activeVisuals = setmetatable({}, {__mode = "k"})
+    local finderOn, loopOn, selectedName = false, true, nil
+    local managerOpen = false
+    local manager, listFrame, nameBox, statusLabel
+    local lineDrawings = setmetatable({}, {__mode = "k"})
+    local partConnections = {}
+
+    local function setStatus(msg)
+        if statusLabel and statusLabel.Parent then statusLabel.Text = msg end
+    end
+
+    local function clearVisual(part)
+        local v = activeVisuals[part]
+        if v then
+            pcall(function() if v.highlight then v.highlight:Destroy() end end)
+            pcall(function() if v.billboard then v.billboard:Destroy() end end)
+            activeVisuals[part] = nil
+        end
+        local line = lineDrawings[part]
+        if line then pcall(function() line:Remove() end); lineDrawings[part] = nil end
+    end
+
+    local function applyProfile(part)
+        if not part or not part:IsA("BasePart") or not part:IsDescendantOf(workspace) then return end
+        local profile = profiles[part.Name]
+        if not profile then clearVisual(part); return end
+        local v = activeVisuals[part] or {}
+        if profile.Chams then
+            if not v.highlight or not v.highlight.Parent then
+                local h = Instance.new("Highlight")
+                h.Name = "NXPartESP_Highlight"
+                h.Adornee = part
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.FillColor = T.Amber
+                h.OutlineColor = WHITE
+                h.FillTransparency = 0.48
+                h.OutlineTransparency = 0.05
+                h.Parent = workspace
+                v.highlight = h
+            end
+        elseif v.highlight then pcall(function() v.highlight:Destroy() end); v.highlight = nil end
+        if profile.Name then
+            if not v.billboard or not v.billboard.Parent then
+                local bb = Instance.new("BillboardGui")
+                bb.Name = "NXPartESP_Label"
+                bb.Adornee = part
+                bb.AlwaysOnTop = true
+                bb.Size = UDim2.fromOffset(150, 26)
+                bb.StudsOffset = Vector3.new(0, math.max(2, part.Size.Y * 0.6), 0)
+                bb.Parent = PGui
+                local label = Instance.new("TextLabel")
+                label.BackgroundColor3 = T.Ink
+                label.BackgroundTransparency = 0.18
+                label.Size = UDim2.fromScale(1, 1)
+                label.Font = Enum.Font.GothamBold
+                label.TextSize = 12
+                label.TextColor3 = WHITE
+                label.TextStrokeTransparency = 0.6
+                label.Text = part.Name
+                label.Parent = bb
+                local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(0, 6); cr.Parent = label
+                v.billboard = bb
+            end
+        elseif v.billboard then pcall(function() v.billboard:Destroy() end); v.billboard = nil end
+        if not profile.Line then
+            local ln = lineDrawings[part]
+            if ln then pcall(function() ln:Remove() end); lineDrawings[part] = nil end
+        end
+        activeVisuals[part] = v
+    end
+
+    local function refreshAll()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("BasePart") then applyProfile(obj) end
+        end
+    end
+
+    local function refreshProfileList()
+        if not listFrame then return end
+        for _, child in ipairs(listFrame:GetChildren()) do
+            if child:IsA("Frame") then child:Destroy() end
+        end
+        local y = 0
+        for partName, profile in pairs(profiles) do
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, -8, 0, 38)
+            row.Position = UDim2.fromOffset(4, y)
+            row.BackgroundColor3 = T.Frost
+            row.BackgroundTransparency = 0.2
+            row.Parent = listFrame
+            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = row
+            local label = Instance.new("TextLabel")
+            label.BackgroundTransparency = 1
+            label.Position = UDim2.fromOffset(10, 0)
+            label.Size = UDim2.new(1, -90, 1, 0)
+            label.Font = Enum.Font.GothamMedium
+            label.TextSize = 12
+            label.TextXAlignment = Enum.TextXAlignment.Left
+            label.TextColor3 = T.Ink
+            label.Text = partName .. "  [" .. (profile.Chams and "C" or "-") .. (profile.Name and "N" or "-") .. (profile.Line and "L" or "-") .. "]"
+            label.Parent = row
+            local del = Instance.new("TextButton")
+            del.Size = UDim2.fromOffset(64, 26)
+            del.Position = UDim2.new(1, -72, 0.5, -13)
+            del.BackgroundColor3 = T.Danger
+            del.Text = "REMOVE"
+            del.Font = Enum.Font.GothamBold
+            del.TextSize = 10
+            del.TextColor3 = WHITE
+            del.Parent = row
+            local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(0, 6); dc.Parent = del
+            del.Activated:Connect(function()
+                profiles[partName] = nil
+                for part in pairs(activeVisuals) do if part and part.Name == partName then clearVisual(part) end end
+                refreshProfileList()
+                refreshAll()
+            end)
+            y += 42
+        end
+        listFrame.CanvasSize = UDim2.fromOffset(0, y)
+    end
+
+    local function addProfile()
+        local partName = nameBox and nameBox.Text or ""
+        partName = partName:gsub("^%s+", ""):gsub("%s+$", "")
+        if partName == "" then setStatus("touch a part first or enter its name"); return end
+        local old = profiles[partName] or {}
+        profiles[partName] = {Chams = old.Chams ~= false, Name = old.Name ~= false, Line = old.Line == true}
+        selectedName = partName
+        refreshProfileList(); refreshAll()
+        setStatus("profile saved: " .. partName)
+    end
+
+    local function makeMiniToggle(parent, labelText, key, default)
+        local row = Instance.new("TextButton")
+        row.Size = UDim2.new(1, -8, 0, 34)
+        row.BackgroundColor3 = T.Frost
+        row.BackgroundTransparency = 0.18
+        row.Text = ""
+        row.Parent = parent
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = row
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Position = UDim2.fromOffset(10, 0)
+        label.Size = UDim2.new(1, -54, 1, 0)
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextColor3 = T.Ink
+        label.Text = labelText
+        label.Parent = row
+        local value = default
+        local state = Instance.new("TextLabel")
+        state.BackgroundTransparency = 1
+        state.Position = UDim2.new(1, -46, 0, 0)
+        state.Size = UDim2.fromOffset(38, 34)
+        state.Font = Enum.Font.GothamBold
+        state.TextSize = 11
+        state.TextColor3 = T.Ink
+        state.Text = value and "ON" or "OFF"
+        state.Parent = row
+        row.Activated:Connect(function()
+            value = not value
+            state.Text = value and "ON" or "OFF"
+            state.TextColor3 = value and Color3.fromRGB(35, 145, 90) or T.InkDim
+            if selectedName then
+                profiles[selectedName] = profiles[selectedName] or {Chams = true, Name = true, Line = false}
+                profiles[selectedName][key] = value
+                refreshProfileList(); refreshAll()
+            else
+                setStatus("select a part profile first")
+            end
+        end)
+        state.TextColor3 = value and Color3.fromRGB(35, 145, 90) or T.InkDim
+        return row
+    end
+
+    -- small launcher button
+    local launcher = Instance.new("TextButton")
+    launcher.Name = "PartESPLauncher"
+    launcher.Size = UDim2.fromOffset(46, 46)
+    launcher.Position = UDim2.new(1, -60, 0.55, 0)
+    launcher.BackgroundColor3 = T.Glass
+    launcher.Text = "ESP"
+    launcher.Font = Enum.Font.GothamBlack
+    launcher.TextSize = 12
+    launcher.TextColor3 = T.Ink
+    launcher.Parent = ScreenGui
+    local lc = Instance.new("UICorner"); lc.CornerRadius = UDim.new(1, 0); lc.Parent = launcher
+    local ls = Instance.new("UIStroke"); ls.Color = T.Ink; ls.Transparency = 0.2; ls.Parent = launcher
+
+    manager = Instance.new("Frame")
+    manager.Name = "PartESPManager"
+    manager.Size = UDim2.fromOffset(300, 440)
+    manager.Position = UDim2.new(0.5, -150, 0.5, -220)
+    manager.BackgroundColor3 = T.Glass
+    manager.Visible = false
+    manager.Parent = ScreenGui
+    local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 16); mc.Parent = manager
+    local ms = Instance.new("UIStroke"); ms.Color = T.Ink; ms.Transparency = 0.15; ms.Parent = manager
+
+    local top = Instance.new("Frame")
+    top.Size = UDim2.new(1, 0, 0, 42)
+    top.BackgroundColor3 = T.Frost
+    top.Parent = manager
+    local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 16); tc.Parent = top
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(12, 0)
+    title.Size = UDim2.new(1, -54, 1, 0)
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = T.Ink
+    title.Text = "PART ESP MANAGER"
+    title.Parent = top
+    local close = Instance.new("TextButton")
+    close.Size = UDim2.fromOffset(30, 28)
+    close.Position = UDim2.new(1, -36, 0, 7)
+    close.BackgroundColor3 = T.Danger
+    close.Text = "×"
+    close.Font = Enum.Font.GothamBlack
+    close.TextSize = 18
+    close.TextColor3 = WHITE
+    close.Parent = top
+    local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 8); cc.Parent = close
+
+    local body = Instance.new("Frame")
+    body.BackgroundTransparency = 1
+    body.Position = UDim2.fromOffset(10, 50)
+    body.Size = UDim2.new(1, -20, 1, -60)
+    body.Parent = manager
+
+    local function button(parent, text, pos, size, callback)
+        local b = Instance.new("TextButton")
+        b.Position = pos; b.Size = size
+        b.BackgroundColor3 = T.Ink
+        b.TextColor3 = WHITE; b.Font = Enum.Font.GothamBold; b.TextSize = 11
+        b.Text = text; b.Parent = parent
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = b
+        b.Activated:Connect(callback)
+        return b
+    end
+
+    local findBtn
+    findBtn = button(body, "TOUCH FINDER: OFF", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 32), function()
+        finderOn = not finderOn
+        findBtn.Text = "TOUCH FINDER: " .. (finderOn and "ON" or "OFF")
+        setStatus(finderOn and "touch any part to capture its name" or "touch finder disabled")
+    end)
+    local copyBtn = button(body, "COPY PART NAME", UDim2.fromOffset(0, 38), UDim2.new(0.48, -3, 0, 30), function()
+        local txt = nameBox.Text
+        if txt ~= "" then
+            if setclipboard then pcall(setclipboard, txt); setStatus("copied: " .. txt)
+            else nameBox:CaptureFocus(); nameBox.CursorPosition = #txt + 1; nameBox.SelectionStart = 1; setStatus("select the text and copy") end
+        end
+    end)
+    local addBtn = button(body, "SAVE PROFILE", UDim2.new(0.52, 3, 0, 38), UDim2.new(0.48, -3, 0, 30), addProfile)
+    nameBox = Instance.new("TextBox")
+    nameBox.Position = UDim2.fromOffset(0, 76)
+    nameBox.Size = UDim2.new(1, 0, 0, 32)
+    nameBox.BackgroundColor3 = T.Frost
+    nameBox.TextColor3 = T.Ink
+    nameBox.PlaceholderColor3 = T.InkDim
+    nameBox.PlaceholderText = "Touched part name appears here..."
+    nameBox.Text = ""
+    nameBox.Font = Enum.Font.GothamMedium
+    nameBox.TextSize = 12
+    nameBox.ClearTextOnFocus = false
+    nameBox.Parent = body
+    local nc = Instance.new("UICorner"); nc.CornerRadius = UDim.new(0, 8); nc.Parent = nameBox
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Position = UDim2.fromOffset(0, 111)
+    statusLabel.Size = UDim2.new(1, 0, 0, 24)
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.TextSize = 10
+    statusLabel.TextColor3 = T.InkDim
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.Text = "ready"
+    statusLabel.Parent = body
+
+    local opts = Instance.new("Frame")
+    opts.BackgroundTransparency = 1
+    opts.Position = UDim2.fromOffset(0, 139)
+    opts.Size = UDim2.new(1, 0, 0, 110)
+    opts.Parent = body
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 4); layout.Parent = opts
+    makeMiniToggle(opts, "Chams / Highlight", "Chams", true)
+    makeMiniToggle(opts, "Name Label", "Name", true)
+    makeMiniToggle(opts, "Line ESP", "Line", false)
+
+    local loopBtn
+    loopBtn = button(body, "AUTO RE-DETECT: ON", UDim2.fromOffset(0, 254), UDim2.new(1, 0, 0, 30), function()
+        loopOn = not loopOn
+        loopBtn.Text = "AUTO RE-DETECT: " .. (loopOn and "ON" or "OFF")
+        if loopOn then refreshAll() end
+    end)
+    local listTitle = Instance.new("TextLabel")
+    listTitle.BackgroundTransparency = 1
+    listTitle.Position = UDim2.fromOffset(0, 290)
+    listTitle.Size = UDim2.new(1, 0, 0, 18)
+    listTitle.Font = Enum.Font.GothamBold; listTitle.TextSize = 11
+    listTitle.TextColor3 = T.Ink; listTitle.TextXAlignment = Enum.TextXAlignment.Left
+    listTitle.Text = "SAVED PART PROFILES"
+    listTitle.Parent = body
+    listFrame = Instance.new("ScrollingFrame")
+    listFrame.Position = UDim2.fromOffset(0, 310)
+    listFrame.Size = UDim2.new(1, 0, 1, -310)
+    listFrame.BackgroundTransparency = 1
+    listFrame.BorderSizePixel = 0
+    listFrame.ScrollBarThickness = 3
+    listFrame.CanvasSize = UDim2.fromOffset(0, 0)
+    listFrame.Parent = body
+
+    launcher.Activated:Connect(function() managerOpen = not managerOpen; manager.Visible = managerOpen end)
+    close.Activated:Connect(function() managerOpen = false; manager.Visible = false end)
+
+    -- Drag the independent window by its title bar.
+    local dragging, dragStart, startPos = false, nil, nil
+    top.InputBegan:Connect(function(input)
+        if isPress(input) then
+            dragging = true; dragStart = input.Position; startPos = manager.Position
+        end
+    end)
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            manager.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end))
+
+    local function bindCharacter(char)
+        for _, c in ipairs(partConnections) do pcall(function() c:Disconnect() end) end
+        table.clear(partConnections)
+        local function bindPart(bodyPart)
+            if not bodyPart:IsA("BasePart") then return end
+            table.insert(partConnections, bodyPart.Touched:Connect(function(hit)
+                if finderOn and hit and hit:IsA("BasePart") and not hit:IsDescendantOf(char) then
+                    selectedName = hit.Name
+                    if nameBox then nameBox.Text = hit.Name end
+                    setStatus("detected part: " .. hit.Name)
+                end
+            end))
+        end
+        for _, obj in ipairs(char:GetDescendants()) do bindPart(obj) end
+        table.insert(partConnections, char.DescendantAdded:Connect(bindPart))
+    end
+    if LP.Character then bindCharacter(LP.Character) end
+    track(LP.CharacterAdded:Connect(bindCharacter))
+
+    track(workspace.DescendantAdded:Connect(function(obj)
+        if loopOn and obj:IsA("BasePart") then task.defer(applyProfile, obj) end
+    end))
+    track(workspace.DescendantRemoving:Connect(function(obj)
+        if obj:IsA("BasePart") then clearVisual(obj) end
+    end))
+
+    -- Periodic sweep catches parts that reappear under existing containers.
+    local scanClock = 0
+    track(RS.Heartbeat:Connect(function(dt)
+        if not loopOn then return end
+        scanClock += dt
+        if scanClock < 1 then return end
+        scanClock = 0
+        refreshAll()
+        if DrawingLib then
+            for _, obj in ipairs(workspace:GetDescendants()) do
+                if obj:IsA("BasePart") then
+                    local prof = profiles[obj.Name]
+                    local line = lineDrawings[obj]
+                    if prof and prof.Line then
+                        if not line then line = DrawingLib.new("Line"); line.Thickness = 1.5; line.Color = T.Amber; line.Transparency = 0.8; lineDrawings[obj] = line end
+                        local vp, visible = Camera:WorldToViewportPoint(obj.Position)
+                        line.Visible = visible and vp.Z > 0
+                        if line.Visible then line.From = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y); line.To = Vector2.new(vp.X, vp.Y) end
+                    elseif line then line.Visible = false end
+                end
+            end
+        end
+    end))
+
+    refreshProfileList()
+    track({Disconnect = function()
+        finderOn = false; loopOn = false
+        for _, c in ipairs(partConnections) do pcall(function() c:Disconnect() end) end
+        table.clear(partConnections)
+        for part in pairs(activeVisuals) do clearVisual(part) end
+        for part, line in pairs(lineDrawings) do pcall(function() line:Remove() end); lineDrawings[part] = nil end
+        if manager then manager:Destroy() end
+        if launcher then launcher:Destroy() end
+    end})
+end
+
 -- ========== UNLOAD ==========
 unloadHub = function()
     pcall(restoreAllJumpPower)
