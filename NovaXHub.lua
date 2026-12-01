@@ -147,7 +147,8 @@ local Config = {
     AimWallMultiPoint=true,
     AimWallGrace=false, AimWallGraceTime=600,
     LockTarget=false,
-    InfiniteJump=false, CFrameFly=false, CFrameFlyJoy=false, Fly=false, FlySpeed=50,
+    InfiniteJump=false, JumpPowerEnabled=false, JumpPower=50,
+    CFrameFly=false, CFrameFlyJoy=false, Fly=false, FlySpeed=50,
     Float=false, FloatHeight=0,
     TpWalk=false, TpWalkSpeed=120,
     Noclip=false, GlassMode=false, QuickDockEnabled=true,
@@ -159,6 +160,57 @@ local Config = {
     LockColorR=255, LockColorG=72, LockColorB=104,
     MenuWidth=460, MenuHeight=560,
 }
+
+-- ========== JUMP POWER STATE ==========
+local jumpPowerOriginal = setmetatable({}, {__mode = "k"})
+
+local function restoreJumpPower(hum)
+    local original = hum and jumpPowerOriginal[hum]
+    if not original then return end
+    pcall(function()
+        hum.UseJumpPower = original.UseJumpPower
+        hum.JumpPower = original.JumpPower
+        hum.JumpHeight = original.JumpHeight
+    end)
+    jumpPowerOriginal[hum] = nil
+end
+
+local function restoreAllJumpPower()
+    for hum in pairs(jumpPowerOriginal) do
+        restoreJumpPower(hum)
+    end
+end
+
+local function applyJumpPower()
+    if not Config.JumpPowerEnabled then
+        restoreAllJumpPower()
+        return
+    end
+
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return end
+
+    if not jumpPowerOriginal[hum] then
+        jumpPowerOriginal[hum] = {
+            UseJumpPower = hum.UseJumpPower,
+            JumpPower = hum.JumpPower,
+            JumpHeight = hum.JumpHeight,
+        }
+    end
+
+    pcall(function()
+        hum.UseJumpPower = true
+        hum.JumpPower = Config.JumpPower
+    end)
+end
+
+track(LP.CharacterAdded:Connect(function(char)
+    task.spawn(function()
+        local hum = char:WaitForChild("Humanoid", 10)
+        if hum and LP.Character == char then applyJumpPower() end
+    end)
+end))
 
 -- ========== DRAWING ==========
 local DrawingLib = (function()
@@ -1883,6 +1935,12 @@ makeSlider(AimPage, "Max Prediction Offset", "AimPredictMaxDist", 10, 150)
 -- ========== MISC TAB ==========
 makeSection(MiscPage, "Movement")
 makeToggle(MiscPage, "Infinite Jump", "InfiniteJump")
+makeToggle(MiscPage, "Jump Power", "JumpPowerEnabled", function()
+    applyJumpPower()
+end)
+makeSlider(MiscPage, "Jump Power Amount", "JumpPower", 1, 250, function()
+    applyJumpPower()
+end)
 makeToggle(MiscPage, "TpWalk", "TpWalk")
 makeSlider(MiscPage, "TpWalk Speed", "TpWalkSpeed", 16, 500)
 makeToggle(MiscPage, "Noclip", "Noclip")
@@ -1997,6 +2055,7 @@ local function loadConfig()
 
     -- sinkronkan semua kontrol UI dengan nilai baru
     for _, refresh in pairs(uiRefreshers) do pcall(refresh) end
+    pcall(applyJumpPower)
     pcall(applyGlass, Config.GlassMode)
     pcall(applyLayout, false)
     if espColorRefresh then pcall(espColorRefresh) end
@@ -3165,6 +3224,7 @@ end
 
 -- ========== UNLOAD ==========
 unloadHub = function()
+    pcall(restoreAllJumpPower)
     for k, v in pairs(Config) do
         if type(v) == "boolean" then Config[k] = false end
     end
