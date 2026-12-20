@@ -1,5 +1,6 @@
 --!nonstrict
--- NovaXHub v5.4 | Nova Island UI (glass white + Full Glass Mode)
+-- NovaXHub v6.0 | Nova Island UI: Aurora (baru) + Classic (lama), ganti di Settings > UI Style
+-- v6.0: UI only. Aurora = dark glass + accent gradient + rail tab + toast. Classic = UI lama, tidak diubah.
 -- Update: shared ESP/FOV color, simplified prediction, vehicle-aware wall check,
 -- camera + character aim mode, configurable floating quick-toggle dock.
 -- v5.4: Aim Close Priority, Wall Lock Grace, Wall Check multi-point, Save/Load Configuration.
@@ -46,6 +47,34 @@ local T = {
 }
 local WHITE = Color3.new(1, 1, 1)
 
+-- Aurora (UI baru). Semua state & helper Aurora disimpan di satu tabel supaya
+-- tidak menambah local di level atas (batas 200).
+local AU = {
+    on = false,            -- true kalau style Aurora sedang aktif
+    busy = false,          -- true selama transisi style
+    corners = {},          -- {{UICorner, delta}} ikut radius Main (island <-> menu)
+    grads = {},            -- UIGradient yang cuma aktif di Aurora
+    pal = {
+        Bg       = Color3.fromRGB(10, 12, 22),
+        Surface  = Color3.fromRGB(19, 22, 37),
+        Raised   = Color3.fromRGB(32, 37, 60),
+        Text     = Color3.fromRGB(238, 241, 255),
+        Dim      = Color3.fromRGB(138, 147, 180),
+        Off      = Color3.fromRGB(43, 49, 74),
+        OnAccent = Color3.fromRGB(9, 11, 21),
+        C1       = Color3.fromRGB(88, 214, 255),
+        C2       = Color3.fromRGB(146, 112, 255),
+        C3       = Color3.fromRGB(255, 118, 196),
+        Danger   = Color3.fromRGB(255, 96, 112),
+    },
+    styleFile = "NovaXHub/ui_style.txt",
+}
+AU.seq = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, AU.pal.C1),
+    ColorSequenceKeypoint.new(0.55, AU.pal.C2),
+    ColorSequenceKeypoint.new(1, AU.pal.C3),
+})
+
 -- ========== HELPERS ==========
 local function tween(o, props, time, style, dir)
     local t = TS:Create(o, TweenInfo.new(
@@ -76,7 +105,9 @@ end
 local function newLabel(parent, props)
     props.BackgroundTransparency = 1
     props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
-    return new("TextLabel", props, parent)
+    local lbl = new("TextLabel", props, parent)
+    if AU.regText then AU.regText(lbl) end
+    return lbl
 end
 
 local function corner(p, r)
@@ -131,6 +162,14 @@ local function untrackAll()
     table.clear(connections)
 end
 
+-- gradient aksen: cuma aktif saat Aurora (Enabled diatur di refreshSkins)
+AU.accentGrad = function(inst, rot)
+    local g = gradient(inst, AU.seq, rot or 0)
+    g.Enabled = AU.on
+    table.insert(AU.grads, g)
+    return g
+end
+
 -- forward declarations (diisi di bawah)
 local unloadHub
 local closeAllDropdowns
@@ -151,7 +190,7 @@ local Config = {
     CFrameFly=false, CFrameFlyJoy=false, Fly=false, FlySpeed=50,
     Float=false, FloatHeight=0,
     TpWalk=false, TpWalkSpeed=120,
-    Noclip=false, GlassMode=false, QuickDockEnabled=true,
+    Noclip=false, GlassMode=false, QuickDockEnabled=true, UIStyle="Aurora",
     QuickSlot1="Aim Assist", QuickSlot2="ESP", QuickSlot3="Aim Predict",
     QuickSlot4="Fly", QuickSlot5="Noclip",
     ESPColorR=255, ESPColorG=190, ESPColorB=82,
@@ -377,9 +416,43 @@ local glassMode = false
 local skinList, skinGrads, glassHooks = {}, {}, {}
 local function sT(n, g) if glassMode then return g end return n end
 
-local function skin(inst, n, g)
-    table.insert(skinList, {inst, n, g})
-    for k, v in pairs(glassMode and g or n) do inst[k] = v end
+-- skin(inst, classic, glass, aurora, auroraGlass)
+-- Properti yang disentuh varian mana pun otomatis dilengkapi di varian lain
+-- (nilai asli diambil dari inst saat dibuat = nilai Classic), jadi ganti style
+-- bolak-balik selalu kembali ke tampilan semula.
+AU.copy = function(t)
+    local c = {}
+    for k, v in pairs(t) do c[k] = v end
+    return c
+end
+
+AU.props = function(e)
+    if AU.on then
+        if glassMode then return e[5] end
+        return e[4]
+    end
+    if glassMode then return e[3] end
+    return e[2]
+end
+
+local function skin(inst, n, g, a, ag)
+    local N = AU.copy(n or {})
+    local G = AU.copy(g or n or {})
+    local A = AU.copy(a or n or {})
+    local AG = AU.copy(ag or a or n or {})
+    local keys = {}
+    for _, t in ipairs({N, G, A, AG}) do
+        for k in pairs(t) do keys[k] = true end
+    end
+    for k in pairs(keys) do
+        if N[k] == nil then N[k] = inst[k] end
+        if G[k] == nil then G[k] = N[k] end
+        if A[k] == nil then A[k] = N[k] end
+        if AG[k] == nil then AG[k] = A[k] end
+    end
+    local e = {inst, N, G, A, AG}
+    table.insert(skinList, e)
+    for k, v in pairs(AU.props(e)) do inst[k] = v end
     return inst
 end
 
@@ -397,10 +470,11 @@ local SPEC = NumberSequence.new({
 local function ustroke(p, thick, nT, gT, opt)
     opt = opt or {}
     local st = stroke(p, T.Ink, thick, nT)
-    local n = {Color = T.Ink, Transparency = nT}
-    local g = {Color = opt.gColor or T.Glass, Transparency = gT}
-    if opt.gThick then n.Thickness = thick; g.Thickness = opt.gThick end
-    skin(st, n, g)
+    local n = {Color = T.Ink, Transparency = nT, Thickness = thick}
+    local g = {Color = opt.gColor or T.Glass, Transparency = gT, Thickness = opt.gThick or thick}
+    -- Aurora: garis tipis putih transparan (bisa dioverride lewat opt.aColor/aT/aThick)
+    local a = {Color = opt.aColor or WHITE, Transparency = opt.aT or 0.9, Thickness = opt.aThick or math.min(thick, 1.2)}
+    skin(st, n, g, a)
     if not opt.plain then
         local gr = Instance.new("UIGradient")
         gr.Color = ColorSequence.new(T.Glass, T.Glass)
@@ -413,16 +487,69 @@ local function ustroke(p, thick, nT, gT, opt)
     return st
 end
 
-local function applyGlass(on)
-    glassMode = on and true or false
-    for _, gr in ipairs(skinGrads) do gr.Enabled = glassMode end
+-- time > 0: tween halus (toggle Glass). time = 0: langsung (ganti style Aurora/Classic).
+AU.refresh = function(time)
+    for _, gr in ipairs(skinGrads) do gr.Enabled = glassMode and not AU.on end
+    for _, gr in ipairs(AU.grads) do
+        if gr.Parent then gr.Enabled = AU.on end
+    end
+    for i = #skinList, 1, -1 do
+        local inst = skinList[i][1]
+        if not (inst and inst.Parent) then
+            table.remove(skinList, i) -- instance sudah di-destroy
+        end
+    end
+    -- urutan maju: entri yang didaftarkan belakangan menang
     for _, e in ipairs(skinList) do
-        local inst = e[1]
-        if inst and inst.Parent then
-            tween(inst, glassMode and e[3] or e[2], 0.5, Enum.EasingStyle.Quad)
+        local props = AU.props(e)
+        if time and time > 0 then
+            tween(e[1], props, time, Enum.EasingStyle.Quad)
+        else
+            for k, v in pairs(props) do e[1][k] = v end
         end
     end
     for _, h in ipairs(glassHooks) do pcall(h) end
+end
+
+local function applyGlass(on)
+    glassMode = on and true or false
+    AU.refresh(0.5)
+end
+
+-- warna teks label otomatis ikut style (dipanggil dari newLabel)
+AU.regText = function(lbl)
+    local c = lbl.TextColor3
+    local ac
+    if c == T.Ink or c == T.Text then ac = AU.pal.Text
+    elseif c == T.InkDim then ac = AU.pal.Dim
+    elseif c == T.Danger then ac = AU.pal.Danger
+    else return end
+    skin(lbl, {TextColor3 = c}, nil, {TextColor3 = ac})
+end
+
+-- tepi bergradien aksen (Aurora): UIStroke + UIGradient
+AU.glowStroke = function(st, rot, aT)
+    local g = Instance.new("UIGradient")
+    g.Color = AU.seq
+    g.Rotation = rot or 45
+    g.Enabled = AU.on
+    g.Parent = st
+    table.insert(AU.grads, g)
+    -- ubah varian Aurora dari entri skin stroke ini kalau sudah ada (ustroke), kalau belum buat baru
+    local found = false
+    for _, e in ipairs(skinList) do
+        if e[1] == st then
+            e[4].Color, e[4].Transparency = WHITE, aT or 0.4
+            e[5].Color, e[5].Transparency = WHITE, aT or 0.4
+            found = true
+        end
+    end
+    if found then
+        if AU.on then st.Color, st.Transparency = WHITE, aT or 0.4 end
+    else
+        skin(st, nil, nil, {Color = WHITE, Transparency = aT or 0.4})
+    end
+    return g
 end
 
 local Main = new("Frame", {
@@ -439,8 +566,10 @@ uiScale.Parent = Main
 local setRadius
 do -- dibungkus: batas 200 local di level atas
 local mainCorner = corner(Main, ISL_R)
-local mainStroke = ustroke(Main, 1.8, 0.05, 0, {gThick = 1.6})
-skin(Main, {BackgroundTransparency = 0.14}, {BackgroundTransparency = 0.34})
+local mainStroke = ustroke(Main, 1.8, 0.05, 0, {gThick = 1.6, aT = 1})
+skin(Main, {BackgroundTransparency = 0.14}, {BackgroundTransparency = 0.34},
+    {BackgroundColor3 = AU.pal.Bg, BackgroundTransparency = 0.03},
+    {BackgroundColor3 = AU.pal.Bg, BackgroundTransparency = 0.2})
 gradient(Main, ColorSequence.new(T.Glass, T.Frost), 125)
 
 -- kilau kaca di pojok kiri atas
@@ -456,6 +585,7 @@ sheenGrad.Transparency = NumberSequence.new({
     NumberSequenceKeypoint.new(0.4, 0.88),
     NumberSequenceKeypoint.new(1, 1),
 })
+skin(Sheen, {BackgroundTransparency = 0}, nil, {BackgroundTransparency = 0.9})
 
 -- lapisan liquid glass (cuma kelihatan saat Full Glass Mode)
 local Tint = new("Frame", {
@@ -469,7 +599,7 @@ gradient(Tint, ColorSequence.new({
     ColorSequenceKeypoint.new(0.5, Color3.fromRGB(236, 226, 255)),
     ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 206, 232)),
 }), 125)
-skin(Tint, {BackgroundTransparency = 1}, {BackgroundTransparency = 0.72})
+skin(Tint, {BackgroundTransparency = 1}, {BackgroundTransparency = 0.72}, {BackgroundTransparency = 1})
 
 local Caustic = new("Frame", {
     Size = UDim2.fromScale(1, 1),
@@ -483,7 +613,7 @@ causticGrad.Transparency = NumberSequence.new({
     NumberSequenceKeypoint.new(0.55, 0.96),
     NumberSequenceKeypoint.new(1, 0.5),
 })
-skin(Caustic, {BackgroundTransparency = 1}, {BackgroundTransparency = 0})
+skin(Caustic, {BackgroundTransparency = 1}, {BackgroundTransparency = 0}, {BackgroundTransparency = 1})
 
 -- rim putih tipis di dalam tepi (efek tebal kaca)
 local Rim = new("Frame", {
@@ -493,7 +623,7 @@ local Rim = new("Frame", {
     ZIndex = 2,
 }, Main)
 local rimCorner = corner(Rim, ISL_R - 2)
-skin(stroke(Rim, T.Glass, 1.5, 0.3), {Transparency = 0.3}, {Transparency = 0.1})
+skin(stroke(Rim, T.Glass, 1.5, 0.3), {Transparency = 0.3}, {Transparency = 0.1}, {Transparency = 1})
 
 -- kilau tipis di tepi atas
 local Glint = new("Frame", {
@@ -509,11 +639,50 @@ gradient(Glint, ColorSequence.new(T.Glass, T.Glass), 0).Transparency = NumberSeq
     NumberSequenceKeypoint.new(0.5, 0),
     NumberSequenceKeypoint.new(1, 1),
 })
-skin(Glint, {BackgroundTransparency = 1}, {BackgroundTransparency = 0.05})
+skin(Glint, {BackgroundTransparency = 1}, {BackgroundTransparency = 0.05}, {BackgroundTransparency = 0.8})
+
+-- ---------- layer Aurora: wash aksen yang bergeser pelan + tepi bergradien berputar ----------
+do
+    local wash = new("Frame", {
+        Name = "AuraWash",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+        ZIndex = 1,
+    }, Main)
+    local wc = corner(wash, ISL_R)
+    local wg = gradient(wash, AU.seq, 35)
+    wg.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.8),
+        NumberSequenceKeypoint.new(0.35, 0.95),
+        NumberSequenceKeypoint.new(0.7, 0.97),
+        NumberSequenceKeypoint.new(1, 0.84),
+    })
+    skin(wash, {BackgroundTransparency = 1}, nil, {BackgroundTransparency = 0})
+    table.insert(AU.corners, {wc, 0})
+
+    local border = new("Frame", {
+        Name = "AuraBorder",
+        Position = UDim2.fromOffset(1, 1),
+        Size = UDim2.new(1, -2, 1, -2),
+        BackgroundTransparency = 1,
+        ZIndex = 6,
+    }, Main)
+    local bc = corner(border, ISL_R - 1)
+    local bs = stroke(border, WHITE, 1.6, 1)
+    local bgr = Instance.new("UIGradient")
+    bgr.Color = AU.seq
+    bgr.Parent = bs
+    skin(bs, {Transparency = 1}, nil, {Transparency = 0.1})
+    table.insert(AU.corners, {bc, -1})
+    AU.wash, AU.borderGrad = wg, bgr
+end
 
 setRadius = function(r, time, style, dir)
     local info = TweenInfo.new(time or 0.5, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out)
-    for _, c in ipairs({{mainCorner, 0}, {sheenCorner, 0}, {tintCorner, 0}, {causticCorner, 0}, {rimCorner, -2}}) do
+    local cornerList = {{mainCorner, 0}, {sheenCorner, 0}, {tintCorner, 0}, {causticCorner, 0}, {rimCorner, -2}}
+    for _, extra in ipairs(AU.corners) do cornerList[#cornerList + 1] = extra end
+    for _, c in ipairs(cornerList) do
         TS:Create(c[1], info, {CornerRadius = UDim.new(0, r + c[2])}):Play()
     end
 end
@@ -526,7 +695,7 @@ local function makeSparkle(parent, size, color, innerColor)
         Size = UDim2.fromOffset(size, size),
         BackgroundTransparency = 1,
     }, parent)
-    local function ray(w, h, rot, c)
+    local function ray(w, h, rot, c, tone)
         local f = new("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0.5, 0.5),
@@ -535,15 +704,20 @@ local function makeSparkle(parent, size, color, innerColor)
             BackgroundColor3 = c or color,
         }, root)
         corner(f, 99)
+        local ac = AU.pal.C1
+        if tone == "alt" then ac = AU.pal.C2
+        elseif tone == "mid" then ac = AU.pal.C3
+        elseif tone == "inner" then ac = AU.pal.Bg end
+        skin(f, {BackgroundColor3 = c or color}, nil, {BackgroundColor3 = ac})
         return f
     end
     local t = math.max(2, size * 0.13)
     ray(t, size, 0)
     ray(size, t, 0)
-    ray(t * 0.85, size * 0.68, 45)
-    ray(t * 0.85, size * 0.68, -45)
-    ray(size * 0.32, size * 0.32, 0)
-    ray(size * 0.13, size * 0.13, 0, innerColor or T.Glass)
+    ray(t * 0.85, size * 0.68, 45, nil, "alt")
+    ray(t * 0.85, size * 0.68, -45, nil, "alt")
+    ray(size * 0.32, size * 0.32, 0, nil, "mid")
+    ray(size * 0.13, size * 0.13, 0, innerColor or T.Glass, "inner")
     return root
 end
 
@@ -575,6 +749,31 @@ newLabel(Island, {
     Font = Enum.Font.GothamBlack,
     TextColor3 = T.Ink,
 })
+do
+    local badge = new("Frame", {
+        Name = "AuraBadge",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromOffset(ISL_W - 21, ISL_H / 2),
+        Size = UDim2.fromOffset(20, 20),
+        BackgroundColor3 = WHITE,
+        Visible = false,
+        ZIndex = 5,
+    }, Island)
+    corner(badge, 10)
+    AU.accentGrad(badge, 45)
+    local bsc = Instance.new("UIScale")
+    bsc.Parent = badge
+    local cnt = new("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = "0",
+        TextSize = 11,
+        Font = Enum.Font.GothamBlack,
+        TextColor3 = AU.pal.OnAccent,
+        ZIndex = 6,
+    }, badge)
+    AU.badge = {frame = badge, label = cnt, scale = bsc, n = -1}
+end
 
 local IslandBtn = new("TextButton", {
     Size = UDim2.fromScale(1, 1),
@@ -618,6 +817,7 @@ local function applyLayout(recenter)
     fullW = Config.MenuWidth
     fullH = math.max(260, math.min(Config.MenuHeight, math.floor((vp.Y - 24) / fitScale)))
     Body.Size = UDim2.fromOffset(fullW, fullH)
+    if AU.layoutRail then AU.layoutRail() end
     if menuOpen then
         uiScale.Scale = fitScale
         if menuSettled then Main.Size = UDim2.fromOffset(fullW, fullH) end
@@ -747,7 +947,7 @@ local headIcon = makeSparkle(TopBar, 24, T.Ink)
 headIcon.Position = UDim2.fromOffset(32, 29)
 animateSparkle(headIcon, 16)
 
-newLabel(TopBar, {
+AU.title = newLabel(TopBar, {
     Position = UDim2.fromOffset(56, 8),
     Size = UDim2.new(1, -150, 0, 26),
     Text = "NovaXHub",
@@ -755,10 +955,12 @@ newLabel(TopBar, {
     Font = Enum.Font.GothamBlack,
     TextColor3 = T.Ink,
 })
+skin(AU.title, {TextColor3 = T.Ink}, nil, {TextColor3 = WHITE})
+AU.accentGrad(AU.title, 0)
 newLabel(TopBar, {
     Position = UDim2.fromOffset(56, 34),
     Size = UDim2.new(1, -150, 0, 16),
-    Text = "Nova Island  v5.3",
+    Text = "Nova Island  v6.0",
     TextSize = 11,
     TextColor3 = T.InkDim,
 })
@@ -791,7 +993,8 @@ local function makeCtrlButton(xOff, hoverColor, kind)
     }, TopBar)
     corner(b, 15)
     ustroke(b, 1.3, 0.2, 0.1)
-    skin(b, {BackgroundTransparency = 0.2}, {BackgroundTransparency = 0.55})
+    skin(b, {BackgroundTransparency = 0.2}, {BackgroundTransparency = 0.55},
+        {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = 0.15})
     local bars = {}
     local function bar(w, rot)
         local f = new("Frame", {
@@ -803,6 +1006,7 @@ local function makeCtrlButton(xOff, hoverColor, kind)
             ZIndex = 4,
         }, b)
         corner(f, 1)
+        skin(f, {BackgroundColor3 = T.Ink}, nil, {BackgroundColor3 = AU.pal.Text})
         table.insert(bars, f)
     end
     if kind == "min" then
@@ -812,12 +1016,19 @@ local function makeCtrlButton(xOff, hoverColor, kind)
         bar(13, -45)
     end
     b.MouseEnter:Connect(function()
-        tween(b, {BackgroundColor3 = hoverColor, BackgroundTransparency = 0}, 0.15)
-        for _, f in ipairs(bars) do tween(f, {BackgroundColor3 = T.Glass}, 0.15) end
+        local hc = hoverColor
+        if AU.on then hc = (kind == "close") and AU.pal.Danger or AU.pal.C2 end
+        tween(b, {BackgroundColor3 = hc, BackgroundTransparency = 0}, 0.15)
+        for _, f in ipairs(bars) do tween(f, {BackgroundColor3 = AU.on and WHITE or T.Glass}, 0.15) end
     end)
     b.MouseLeave:Connect(function()
-        tween(b, {BackgroundColor3 = T.Glass, BackgroundTransparency = sT(0.2, 0.55)}, 0.2)
-        for _, f in ipairs(bars) do tween(f, {BackgroundColor3 = T.Ink}, 0.2) end
+        if AU.on then
+            tween(b, {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = 0.15}, 0.2)
+            for _, f in ipairs(bars) do tween(f, {BackgroundColor3 = AU.pal.Text}, 0.2) end
+        else
+            tween(b, {BackgroundColor3 = T.Glass, BackgroundTransparency = sT(0.2, 0.55)}, 0.2)
+            for _, f in ipairs(bars) do tween(f, {BackgroundColor3 = T.Ink}, 0.2) end
+        end
     end)
     return b
 end
@@ -831,8 +1042,11 @@ local Divider = new("Frame", {
     Size = UDim2.new(1, -36, 0, 1),
     BackgroundColor3 = T.Ink,
 }, Body)
-skin(Divider, {BackgroundColor3 = T.Ink}, {BackgroundColor3 = T.Glass})
+skin(Divider, {BackgroundColor3 = T.Ink}, {BackgroundColor3 = T.Glass}, {BackgroundColor3 = WHITE})
 local divGrad = gradient(Divider, ColorSequence.new(T.Glass, T.Glass), 0)
+table.insert(glassHooks, function()
+    divGrad.Color = AU.on and AU.seq or ColorSequence.new(T.Glass, T.Glass)
+end)
 divGrad.Transparency = NumberSequence.new({
     NumberSequenceKeypoint.new(0, 1),
     NumberSequenceKeypoint.new(0.5, 0.7),
@@ -878,6 +1092,9 @@ local PageCap = newLabel(Body, {
     TextXAlignment = Enum.TextXAlignment.Right,
 })
 
+skin(PageTitle, {TextColor3 = T.Ink}, nil, {TextColor3 = WHITE})
+AU.accentGrad(PageTitle, 0)
+
 local titleToken = 0
 local function setTitle(name, instant)
     titleToken += 1
@@ -910,7 +1127,9 @@ local Content = new("Frame", {
 }, Body)
 corner(Content, 16)
 ustroke(Content, 1, 0.82, 0.4)
-skin(Content, {BackgroundTransparency = 0.52}, {BackgroundTransparency = 0.78})
+skin(Content, {BackgroundTransparency = 0.52}, {BackgroundTransparency = 0.78},
+    {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.5},
+    {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.7})
 
 -- garis konstelasi
 local railLines = {}
@@ -986,7 +1205,7 @@ local function selectTab(name, instant)
         end
     end
 
-    if prev and not instant then
+    if prev and not instant and not AU.on then
         cometFrom, cometTo = TabIndex[prev], idx
         cometVal.Value = 0
         cometOn = true
@@ -995,6 +1214,7 @@ local function selectTab(name, instant)
     end
 
     setTitle(name, instant)
+    if AU.railSelect then AU.railSelect(name, instant) end
 
     for n, h in pairs(Holders) do
         if n ~= name and n ~= prev then h.Visible = false end
@@ -1008,6 +1228,7 @@ local function selectTab(name, instant)
         newH.GroupTransparency = 1
         newH.Position = UDim2.fromOffset(0, 22 * dir)
         tween(newH, {GroupTransparency = 0, Position = UDim2.fromOffset(0, 0)}, 0.45, Enum.EasingStyle.Quint)
+        if AU.on and AU.stagger then AU.stagger(Pages[name]) end
         if prev and Holders[prev] then
             local oldH = Holders[prev]
             tween(oldH, {GroupTransparency = 1, Position = UDim2.fromOffset(0, -16 * dir)}, 0.16, Enum.EasingStyle.Quad)
@@ -1177,6 +1398,7 @@ local function makeTab(name, idx)
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollingDirection = Enum.ScrollingDirection.Y,
     }, holder)
+    skin(page, {ScrollBarImageColor3 = T.Ink}, nil, {ScrollBarImageColor3 = AU.pal.C1})
     padding(page, 8, 8, 12, 10)
     local lay = Instance.new("UIListLayout")
     lay.Padding = UDim.new(0, 8)
@@ -1199,6 +1421,181 @@ table.insert(glassHooks, function()
     end
 end)
 
+-- ---------- Aurora: rail tab (kapsul vertikal + indikator gradien yang meluncur) ----------
+do
+    local RW = 50
+    local frame = new("Frame", {
+        Name = "AuraRail",
+        Position = UDim2.fromOffset(13, 98),
+        Size = UDim2.fromOffset(RW, 212),
+        BackgroundColor3 = AU.pal.Surface,
+        BackgroundTransparency = 0.25,
+        Visible = false,
+        ZIndex = 5,
+    }, Body)
+    corner(frame, 25)
+    stroke(frame, WHITE, 1, 0.88)
+
+    local ind = new("Frame", {
+        Name = "Indicator",
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.fromOffset(RW / 2, 5),
+        Size = UDim2.fromOffset(40, 40),
+        BackgroundColor3 = WHITE,
+        ZIndex = 6,
+    }, frame)
+    corner(ind, 20)
+    AU.accentGrad(ind, 40)
+    AU.accentGrad(stroke(ind, WHITE, 4, 0.8), 40)
+
+    local tip = new("Frame", {
+        Name = "AuraTip",
+        AnchorPoint = Vector2.new(0, 0.5),
+        Size = UDim2.fromOffset(80, 26),
+        BackgroundColor3 = AU.pal.Raised,
+        BackgroundTransparency = 1,
+        Visible = false,
+        ZIndex = 30,
+    }, Body)
+    corner(tip, 13)
+    local tipStroke = stroke(tip, AU.pal.C1, 1, 1)
+    local tipLbl = new("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = "",
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        TextColor3 = AU.pal.Text,
+        TextTransparency = 1,
+        ZIndex = 31,
+    }, tip)
+
+    AU.rail = {frame = frame, ind = ind, items = {}, pitch = 54}
+    local tipTok = 0
+    for i, name in ipairs(TAB_NAMES) do
+        local b = new("TextButton", {
+            Name = name,
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.fromOffset(RW / 2, 5 + (i - 1) * 54),
+            Size = UDim2.fromOffset(40, 40),
+            BackgroundTransparency = 1,
+            Text = "",
+            ZIndex = 8,
+        }, frame)
+        local sc = Instance.new("UIScale")
+        sc.Parent = b
+        local setColor = makeIcon(name, b)
+        setColor(AU.pal.Dim, 0.01)
+        local it = {btn = b, setColor = setColor, scale = sc, on = false}
+        AU.rail.items[name] = it
+
+        b.Activated:Connect(function() selectTab(name) end)
+        b.MouseEnter:Connect(function()
+            if not AU.on then return end
+            if not it.on then setColor(AU.pal.Text, 0.15) end
+            tipTok += 1
+            local tw = 60
+            pcall(function()
+                tw = TextService:GetTextSize(name, 12, Enum.Font.GothamBold, Vector2.new(300, 20)).X + 24
+            end)
+            tip.Size = UDim2.fromOffset(tw, 26)
+            tip.Position = UDim2.fromOffset(13 + RW + 8, 98 + b.Position.Y.Offset + 20)
+            tipLbl.Text = name
+            tip.Visible = true
+            tween(tip, {BackgroundTransparency = 0.05}, 0.15)
+            tween(tipStroke, {Transparency = 0.45}, 0.15)
+            tween(tipLbl, {TextTransparency = 0}, 0.15)
+            tween(sc, {Scale = 1.08}, 0.25, Enum.EasingStyle.Back)
+        end)
+        b.MouseLeave:Connect(function()
+            if not AU.on then return end
+            setColor(it.on and AU.pal.OnAccent or AU.pal.Dim, 0.2)
+            tipTok += 1
+            local my = tipTok
+            tween(tip, {BackgroundTransparency = 1}, 0.15)
+            tween(tipStroke, {Transparency = 1}, 0.15)
+            tween(tipLbl, {TextTransparency = 1}, 0.15)
+            tween(sc, {Scale = 1}, 0.25, Enum.EasingStyle.Back)
+            task.delay(0.17, function()
+                if tipTok == my then tip.Visible = false end
+            end)
+        end)
+    end
+
+    AU.railSelect = function(name, instant)
+        local R = AU.rail
+        local idx = TabIndex[name]
+        if not (R and idx) then return end
+        local y = 5 + (idx - 1) * R.pitch
+        for n, it in pairs(R.items) do
+            it.on = (n == name)
+            it.setColor(it.on and AU.pal.OnAccent or AU.pal.Dim, instant and 0.01 or 0.28)
+        end
+        if instant then
+            R.ind.Position = UDim2.fromOffset(RW / 2, y)
+        else
+            tween(R.ind, {Position = UDim2.fromOffset(RW / 2, y)}, 0.55, Enum.EasingStyle.Back)
+        end
+    end
+
+    AU.layoutRail = function()
+        local R = AU.rail
+        if not R then return end
+        local H = Body.Size.Y.Offset
+        local pitch = math.clamp((H - 186) / (TabCount - 1), 40, 54)
+        R.pitch = pitch
+        R.frame.Size = UDim2.fromOffset(RW, 50 + (TabCount - 1) * pitch)
+        for i, name in ipairs(TAB_NAMES) do
+            R.items[name].btn.Position = UDim2.fromOffset(RW / 2, 5 + (i - 1) * pitch)
+        end
+        if currentTab then AU.railSelect(currentTab, true) end
+    end
+
+    AU.popRail = function()
+        local R = AU.rail
+        if not R then return end
+        for i, name in ipairs(TAB_NAMES) do
+            local sc = R.items[name].scale
+            sc.Scale = 0.01
+            task.delay(0.06 + (i - 1) * 0.07, function()
+                if menuOpen then tween(sc, {Scale = 1}, 0.55, Enum.EasingStyle.Back) end
+            end)
+        end
+    end
+
+    -- kartu masuk berurutan saat pindah tab (Aurora)
+    AU.stagger = function(page)
+        if not page then return end
+        local n = 0
+        for _, c in ipairs(page:GetChildren()) do
+            local sc = c:FindFirstChild("NXScale")
+            if sc and c.Visible then
+                n += 1
+                if n > 10 then break end
+                sc.Scale = 0.9
+                task.delay((n - 1) * 0.03, function()
+                    if sc.Parent then tween(sc, {Scale = 1}, 0.45, Enum.EasingStyle.Back) end
+                end)
+            end
+        end
+    end
+
+    -- bead klasik <-> rail Aurora
+    table.insert(glassHooks, function()
+        for _, c in pairs(TabChips) do
+            c.bead.Visible = not AU.on
+            c.tag.Visible = not AU.on
+        end
+        for _, ln in ipairs(railLines) do ln.Visible = not AU.on end
+        frame.Visible = AU.on
+        if not AU.on then
+            Comet.Visible = false
+            cometOn = false
+        end
+        if AU.on and currentTab then AU.railSelect(currentTab, true) end
+    end)
+end
+
 -- bead muncul satu-satu (pop) setiap menu dibuka
 popBeads = function()
     for name, c in pairs(TabChips) do
@@ -1208,11 +1605,17 @@ popBeads = function()
             tween(c.scale, {Scale = (name == currentTab) and 1.14 or 1}, 0.55, Enum.EasingStyle.Back)
         end)
     end
+    if AU.on and AU.popRail then AU.popRail() end
 end
 
 -- animasi per-frame: island idle, bead melayang, garis konstelasi, komet, tag
 track(RS.RenderStepped:Connect(function()
     local t = os.clock()
+
+    if AU.on and AU.wash then
+        AU.borderGrad.Rotation = (t * 50) % 360
+        AU.wash.Offset = Vector2.new(math.sin(t * 0.35) * 0.35, math.cos(t * 0.27) * 0.2)
+    end
 
     if closedSettled then
         local dx, dy = 0, 0
@@ -1282,13 +1685,14 @@ do
     track(RS.Heartbeat:Connect(function(dt)
         acc += dt
         frames += 1
-        if acc >= 0.5 and menuOpen then
-            local fps = math.floor(frames / acc + 0.5)
-            local ok, ping = pcall(function() return LP:GetNetworkPing() * 1000 end)
-            FooterL.Text = string.format("%d fps   %d ms", fps, ok and math.floor(ping) or 0)
+        if acc >= 0.5 then
+            if menuOpen then
+                local fps = math.floor(frames / acc + 0.5)
+                local ok, ping = pcall(function() return LP:GetNetworkPing() * 1000 end)
+                FooterL.Text = string.format("%d fps   %d ms", fps, ok and math.floor(ping) or 0)
+            end
             acc, frames = 0, 0
-        elseif acc >= 0.5 then
-            acc, frames = 0, 0
+            if AU.updateBadge then pcall(AU.updateBadge) end
         end
     end))
 end
@@ -1300,8 +1704,14 @@ local sliderRanges = {}      -- key -> {min, max}
 local dropdownOptions = {}   -- key -> {opsi}
 local dropdownClosers = {}
 local espColorRefresh -- diisi oleh kartu ESP Color
-local function cardT() return sT(0.38, 0.68) end
-local function strokeT() return sT(0.8, 0.3) end
+local function cardT()
+    if AU.on then return glassMode and 0.42 or 0.2 end
+    return sT(0.38, 0.68)
+end
+local function strokeT()
+    if AU.on then return glassMode and 0.82 or 0.9 end
+    return sT(0.8, 0.3)
+end
 
 local function setToggle(key, value)
     local ref = toggleRefs[key]
@@ -1321,18 +1731,91 @@ local function newCard(page, h)
     }, page)
     corner(card, 13)
     local st = ustroke(card, 1, 0.8, 0.3)
-    skin(card, {BackgroundTransparency = 0.38}, {BackgroundTransparency = 0.68})
+    skin(card, {BackgroundTransparency = 0.38}, {BackgroundTransparency = 0.68},
+        {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.2},
+        {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.45})
+    local nxs = Instance.new("UIScale")
+    nxs.Name = "NXScale"
+    nxs.Parent = card
     return card, st
 end
 
 local function hoverable(btn, card, st)
     btn.MouseEnter:Connect(function()
-        tween(card, {BackgroundTransparency = cardT() - 0.2}, 0.18)
-        tween(st, {Transparency = sT(0.4, 0.08)}, 0.18)
+        if AU.on then
+            tween(card, {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = cardT() - 0.05}, 0.18)
+            tween(st, {Transparency = 0.7}, 0.18)
+        else
+            tween(card, {BackgroundTransparency = cardT() - 0.2}, 0.18)
+            tween(st, {Transparency = sT(0.4, 0.08)}, 0.18)
+        end
     end)
     btn.MouseLeave:Connect(function()
-        tween(card, {BackgroundTransparency = cardT()}, 0.25)
+        if AU.on then
+            tween(card, {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = cardT()}, 0.25)
+        else
+            tween(card, {BackgroundTransparency = cardT()}, 0.25)
+        end
         tween(st, {Transparency = strokeT()}, 0.25)
+    end)
+end
+
+-- kilat tepi aksen saat kartu ditekan (Aurora)
+AU.flash = function(st)
+    if not (AU.on and st and st.Parent) then return end
+    tween(st, {Color = AU.pal.C1, Transparency = 0.15}, 0.08)
+    task.delay(0.1, function()
+        if st.Parent then tween(st, {Color = WHITE, Transparency = strokeT()}, 0.45) end
+    end)
+end
+
+-- toast kecil di bawah layar (Aurora saja; Classic pakai status label)
+AU.toast = function(msg, ok)
+    if not AU.on then return end
+    if AU.toastFrame and AU.toastFrame.Parent then AU.toastFrame:Destroy() end
+    local col = (ok == false) and AU.pal.Danger or AU.pal.C1
+    local w = 140
+    pcall(function()
+        w = TextService:GetTextSize(msg, 13, Enum.Font.GothamMedium, Vector2.new(460, 20)).X + 58
+    end)
+    w = math.min(w, Camera.ViewportSize.X - 24)
+    local f = new("Frame", {
+        Name = "NXToast",
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, 50),
+        Size = UDim2.fromOffset(w, 38),
+        BackgroundColor3 = AU.pal.Surface,
+        BackgroundTransparency = 0.04,
+        ZIndex = 200,
+    }, ScreenGui)
+    corner(f, 19)
+    stroke(f, col, 1.2, 0.35)
+    local dot = new("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 16, 0.5, 0),
+        Size = UDim2.fromOffset(8, 8),
+        BackgroundColor3 = col,
+        ZIndex = 201,
+    }, f)
+    corner(dot, 4)
+    new("TextLabel", {
+        Position = UDim2.fromOffset(34, 0),
+        Size = UDim2.new(1, -44, 1, 0),
+        BackgroundTransparency = 1,
+        Text = msg,
+        TextSize = 13,
+        TextColor3 = AU.pal.Text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 201,
+    }, f)
+    AU.toastFrame = f
+    tween(f, {Position = UDim2.new(0.5, 0, 1, -80)}, 0.5, Enum.EasingStyle.Back)
+    task.delay(2.4, function()
+        if f.Parent then
+            tween(f, {Position = UDim2.new(0.5, 0, 1, 50), BackgroundTransparency = 1}, 0.35, Enum.EasingStyle.Quad)
+            task.delay(0.4, function() if f.Parent then f:Destroy() end end)
+        end
     end)
 end
 
@@ -1353,21 +1836,23 @@ local function makeSection(page, text)
         BackgroundColor3 = T.Ink,
     }, f)
     corner(dot, 3)
-    newLabel(f, {
+    skin(dot, {BackgroundColor3 = T.Ink}, nil, {BackgroundColor3 = AU.pal.C1})
+    skin(newLabel(f, {
         Position = UDim2.fromOffset(17, 4),
         Size = UDim2.fromOffset(w + 4, 22),
         Text = text,
         TextSize = 12,
         Font = Enum.Font.GothamBold,
         TextColor3 = T.Ink,
-    })
+    }), {TextColor3 = T.Ink}, nil, {TextColor3 = AU.pal.C1})
     skin(new("Frame", {
         Position = UDim2.new(0, w + 28, 0.5, 2),
         Size = UDim2.new(1, -(w + 28), 0, 1),
         BackgroundColor3 = T.Ink,
         BackgroundTransparency = 0.86,
     }, f), {BackgroundColor3 = T.Ink, BackgroundTransparency = 0.86},
-        {BackgroundColor3 = T.Glass, BackgroundTransparency = 0.35})
+        {BackgroundColor3 = T.Glass, BackgroundTransparency = 0.35},
+        {BackgroundColor3 = WHITE, BackgroundTransparency = 0.9})
     return f
 end
 
@@ -1388,7 +1873,20 @@ local function makeToggle(page, text, key, callback)
     }, card)
     corner(sw, 13)
     ustroke(sw, 1.2, 0.5, 0.15)
-    skin(sw, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.35})
+    skin(sw, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.35},
+        {BackgroundColor3 = AU.pal.Off, BackgroundTransparency = 0})
+
+    -- halo aksen di belakang switch (Aurora, saat ON)
+    local halo = new("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(54, 34),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+        ZIndex = 0,
+    }, card)
+    corner(halo, 17)
+    AU.accentGrad(halo, 0)
 
     local fill = new("Frame", {
         Size = UDim2.fromScale(1, 1),
@@ -1396,6 +1894,8 @@ local function makeToggle(page, text, key, callback)
         BackgroundTransparency = 1,
     }, sw)
     corner(fill, 13)
+    skin(fill, {BackgroundColor3 = T.Ink}, nil, {BackgroundColor3 = WHITE})
+    AU.accentGrad(fill, 0)
 
     local knob = new("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
@@ -1404,7 +1904,7 @@ local function makeToggle(page, text, key, callback)
         BackgroundColor3 = T.Glass,
     }, sw)
     corner(knob, 10)
-    ustroke(knob, 1.2, 0.45, 0.6, {plain = true, gColor = T.Ink})
+    ustroke(knob, 1.2, 0.45, 0.6, {plain = true, gColor = T.Ink, aT = 1})
 
     local btn = new("TextButton", {
         Size = UDim2.fromScale(1, 1),
@@ -1420,13 +1920,17 @@ local function makeToggle(page, text, key, callback)
             espColorRefresh()
         end
         tween(fill, {BackgroundTransparency = on and 0 or 1}, 0.25)
+        tween(halo, {BackgroundTransparency = (on and AU.on) and 0.78 or 1}, 0.3)
         tween(knob, {
             Position = on and UDim2.new(0, 23, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
         }, 0.35, Enum.EasingStyle.Back)
         if not skipCallback and callback then callback(on) end
     end
 
-    btn.Activated:Connect(function() setState(not Config[key]) end)
+    btn.Activated:Connect(function()
+        AU.flash(st)
+        setState(not Config[key])
+    end)
     hoverable(btn, card, st)
     if Config[key] then setState(true, true) end
 
@@ -1470,7 +1974,8 @@ local function makeSlider(page, text, key, min, max, callback, step)
     }, card)
     corner(trackF, 3)
     ustroke(trackF, 1, 0.65, 0.3)
-    skin(trackF, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.3})
+    skin(trackF, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.3},
+        {BackgroundColor3 = AU.pal.Off, BackgroundTransparency = 0})
 
     local pct0 = (Config[key] - min) / (max - min)
     local fill = new("Frame", {
@@ -1478,6 +1983,8 @@ local function makeSlider(page, text, key, min, max, callback, step)
         BackgroundColor3 = T.Ink,
     }, trackF)
     corner(fill, 3)
+    skin(fill, {BackgroundColor3 = T.Ink}, nil, {BackgroundColor3 = WHITE})
+    AU.accentGrad(fill, 0)
 
     local knob = new("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1486,7 +1993,7 @@ local function makeSlider(page, text, key, min, max, callback, step)
         BackgroundColor3 = T.Glass,
     }, trackF)
     corner(knob, 7)
-    local ks = ustroke(knob, 2, 0, 0.35, {plain = true, gColor = T.Ink})
+    local ks = ustroke(knob, 2, 0, 0.35, {plain = true, gColor = T.Ink, aColor = AU.pal.C1, aT = 0.3, aThick = 2})
 
     -- area sentuh lebih besar dari track-nya
     local hit = new("TextButton", {
@@ -1519,11 +2026,13 @@ local function makeSlider(page, text, key, min, max, callback, step)
         page.ScrollingEnabled = false
         tween(knob, {Size = UDim2.fromOffset(20, 20)}, 0.2, Enum.EasingStyle.Back)
         tween(ks, {Thickness = 3}, 0.15)
+        if AU.on then tween(val, {TextColor3 = AU.pal.C1}, 0.15) end
         fromX(input.Position.X)
         beginDrag(function(pos) fromX(pos.X) end, function()
             page.ScrollingEnabled = true
             tween(knob, {Size = UDim2.fromOffset(14, 14)}, 0.2)
             tween(ks, {Thickness = 2}, 0.2)
+            tween(val, {TextColor3 = AU.on and AU.pal.Text or T.Ink}, 0.2)
         end)
     end)
 
@@ -1541,7 +2050,7 @@ local function makeSlider(page, text, key, min, max, callback, step)
     return card
 end
 
-local function makeDropdown(page, text, key, options)
+local function makeDropdown(page, text, key, options, onPick)
     local HEAD, ITEM, GAP = 50, 30, 4
     local openH = HEAD + #options * (ITEM + GAP) + 8
 
@@ -1564,7 +2073,8 @@ local function makeDropdown(page, text, key, options)
     }, card)
     corner(chip, 10)
     ustroke(chip, 1.2, 0.5, 0.15)
-    skin(chip, {BackgroundTransparency = 0.2}, {BackgroundTransparency = 0.5})
+    skin(chip, {BackgroundTransparency = 0.2}, {BackgroundTransparency = 0.5},
+        {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = 0.1})
     local chipLbl = newLabel(chip, {
         Position = UDim2.fromOffset(12, 0),
         Size = UDim2.new(1, -34, 1, 0),
@@ -1611,10 +2121,19 @@ local function makeDropdown(page, text, key, options)
     local function refresh()
         for opt, it in pairs(items) do
             local sel = (Config[key] == opt)
-            tween(it.btn, {
-                BackgroundTransparency = sel and 0 or 1,
-                TextColor3 = sel and T.Glass or T.Ink,
-            }, 0.2)
+            if AU.on then
+                tween(it.btn, {
+                    BackgroundColor3 = AU.pal.C1,
+                    BackgroundTransparency = sel and 0.84 or 1,
+                    TextColor3 = sel and AU.pal.C1 or AU.pal.Text,
+                }, 0.2)
+            else
+                tween(it.btn, {
+                    BackgroundColor3 = T.Ink,
+                    BackgroundTransparency = sel and 0 or 1,
+                    TextColor3 = sel and T.Glass or T.Ink,
+                }, 0.2)
+            end
         end
     end
 
@@ -1642,6 +2161,7 @@ local function makeDropdown(page, text, key, options)
             Config[key] = opt
             chipLbl.Text = opt
             refresh()
+            if onPick then pcall(onPick, opt) end
             if string.sub(key, 1, 9) == "QuickSlot" and refreshQuickDock then
                 pcall(refreshQuickDock)
             end
@@ -1679,10 +2199,19 @@ local function makeButton(page, text, danger, cb)
         TextColor3 = danger and T.Danger or T.Ink,
         ZIndex = 3,
     }, card)
+    skin(btn, {TextColor3 = danger and T.Danger or T.Ink}, nil,
+        {TextColor3 = danger and AU.pal.Danger or AU.pal.Text})
     hoverable(btn, card, st)
     btn.Activated:Connect(function()
-        tween(card, {BackgroundTransparency = 0}, 0.08)
-        task.delay(0.1, function() tween(card, {BackgroundTransparency = cardT()}, 0.25) end)
+        local sc = card:FindFirstChild("NXScale")
+        if AU.on and sc then
+            tween(sc, {Scale = 0.97}, 0.06)
+            task.delay(0.07, function() tween(sc, {Scale = 1}, 0.3, Enum.EasingStyle.Back) end)
+            AU.flash(st)
+        else
+            tween(card, {BackgroundTransparency = 0}, 0.08)
+            task.delay(0.1, function() tween(card, {BackgroundTransparency = cardT()}, 0.25) end)
+        end
         cb()
     end)
     return card
@@ -1714,7 +2243,7 @@ local function makeColorCard(page, title, keys, presets, refreshId, isActive)
         BackgroundColor3 = currentColor(),
     }, card)
     corner(swatch, 8)
-    ustroke(swatch, 1.2, 0.35, 0.3, {plain = true, gColor = T.Ink})
+    ustroke(swatch, 1.2, 0.35, 0.3, {plain = true, gColor = T.Ink, aT = 0.6})
 
     local letters = {"R", "G", "B"}
     local cols = {Color3.fromRGB(235, 70, 70), Color3.fromRGB(60, 200, 100), Color3.fromRGB(70, 120, 240)}
@@ -1743,7 +2272,7 @@ local function makeColorCard(page, title, keys, presets, refreshId, isActive)
             ZIndex = 3,
         }, card)
         corner(dot, 11)
-        ustroke(dot, 1.2, 0.3, 0.3, {plain = true, gColor = T.Ink})
+        ustroke(dot, 1.2, 0.3, 0.3, {plain = true, gColor = T.Ink, aT = 0.6})
         dot.Activated:Connect(function()
             Config[keys[1]] = math.floor(c.R * 255 + 0.5)
             Config[keys[2]] = math.floor(c.G * 255 + 0.5)
@@ -1768,7 +2297,8 @@ local function makeColorCard(page, title, keys, presets, refreshId, isActive)
         }, card)
         corner(trackF, 3)
         ustroke(trackF, 1, 0.65, 0.3)
-        skin(trackF, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.3})
+        skin(trackF, {BackgroundTransparency = 0}, {BackgroundTransparency = 0.3},
+            {BackgroundColor3 = AU.pal.Off, BackgroundTransparency = 0})
 
         local pct0 = Config[key] / 255
         local fill = new("Frame", {
@@ -1783,7 +2313,7 @@ local function makeColorCard(page, title, keys, presets, refreshId, isActive)
             BackgroundColor3 = T.Glass,
         }, trackF)
         corner(knob, 7)
-        ustroke(knob, 2, 0, 0.35, {plain = true, gColor = T.Ink})
+        ustroke(knob, 2, 0, 0.35, {plain = true, gColor = T.Ink, aColor = AU.pal.C1, aT = 0.5, aThick = 2})
 
         local val = newLabel(card, {
             AnchorPoint = Vector2.new(1, 0),
@@ -1845,6 +2375,30 @@ local function anyESPOn()
         or Config.ESPChams or Config.ESPHealth or Config.ESPDistance
 end
 
+-- jumlah fitur aktif di island (Aurora)
+AU.updateBadge = function()
+    local B = AU.badge
+    if not B then return end
+    local n = 0
+    for _, k in ipairs({"AimAssist", "AimPredict", "LockTarget", "InfiniteJump", "JumpPowerEnabled",
+        "TpWalk", "Noclip", "Fly", "CFrameFly", "CFrameFlyJoy", "Float"}) do
+        if Config[k] then n += 1 end
+    end
+    if anyESPOn() then n += 1 end
+    if n == B.n then return end
+    B.n = n
+    B.label.Text = tostring(n)
+    B.frame.Visible = AU.on and n > 0
+    if AU.on and n > 0 then
+        B.scale.Scale = 1.45
+        tween(B.scale, {Scale = 1}, 0.45, Enum.EasingStyle.Back)
+    end
+end
+table.insert(glassHooks, function()
+    if AU.badge then AU.badge.n = -1 end
+    if AU.updateBadge then AU.updateBadge() end
+end)
+
 local espColorUpdate, lockColorUpdate
 
 local function makeESPColorCard(page)
@@ -1868,6 +2422,68 @@ local function makeLockColorCard(page)
         },
         "__lockcolor", function() return anyESPOn() and Config.LockColor end)
     lockColorUpdate = upd
+end
+
+-- ========== UI STYLE: Aurora (baru) <-> Classic (lama) ==========
+-- Ganti style = layar "dip" ke warna tujuan (0.22s), semua skin diganti langsung,
+-- lalu dibuka lagi pelan. Pilihan disimpan di NovaXHub/ui_style.txt.
+AU.saveStyle = function(style)
+    pcall(function()
+        if type(writefile) ~= "function" then return end
+        if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder("NovaXHub") then
+            makefolder("NovaXHub")
+        end
+        writefile(AU.styleFile, style)
+    end)
+end
+
+do
+    local veil = new("Frame", {
+        Name = "StyleVeil",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+        Visible = false,
+        ZIndex = 60,
+    }, Main)
+    local vc = corner(veil, ISL_R)
+    table.insert(AU.corners, {vc, 0})
+
+    local function commit(want)
+        AU.on = want
+        AU.refresh(0)
+        for _, r in pairs(uiRefreshers) do pcall(r) end
+        if espColorRefresh then pcall(espColorRefresh) end
+        if refreshQuickDock then pcall(refreshQuickDock) end
+    end
+
+    AU.setStyle = function(style, instant)
+        local want = (style == "Aurora")
+        Config.UIStyle = want and "Aurora" or "Classic"
+        if AU.busy then return end -- diterapkan ulang di akhir transisi kalau beda
+        if want == AU.on then return end
+        if not instant then AU.saveStyle(Config.UIStyle) end
+        if instant or not (menuOpen and menuSettled) then
+            commit(want)
+            return
+        end
+        AU.busy = true
+        vc.CornerRadius = UDim.new(0, OPEN_R)
+        veil.BackgroundColor3 = want and AU.pal.Bg or WHITE
+        veil.BackgroundTransparency = 1
+        veil.Visible = true
+        tween(veil, {BackgroundTransparency = 0}, 0.22, Enum.EasingStyle.Quad)
+        task.delay(0.24, function()
+            commit(want)
+            tween(veil, {BackgroundTransparency = 1}, 0.5, Enum.EasingStyle.Quad)
+            if want then AU.toast("Aurora UI aktif", true) end
+            task.delay(0.52, function()
+                veil.Visible = false
+                AU.busy = false
+                if (Config.UIStyle == "Aurora") ~= AU.on then AU.setStyle(Config.UIStyle) end
+            end)
+        end)
+    end
 end
 
 -- ========== VISUAL TAB ==========
@@ -1970,13 +2586,23 @@ do
         }, row)
         corner(b, 13)
         ustroke(b, 1, 0.45, 0.15)
+        skin(b, {BackgroundColor3 = T.Glass, TextColor3 = T.Ink}, nil,
+            {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.2, TextColor3 = AU.pal.Text})
         b.InputBegan:Connect(function(input)
             if not isPress(input) then return end
             flyV = dirV
-            tween(b, {BackgroundColor3 = T.Ink, BackgroundTransparency = 0, TextColor3 = T.Glass}, 0.1)
+            if AU.on then
+                tween(b, {BackgroundColor3 = AU.pal.C1, BackgroundTransparency = 0, TextColor3 = AU.pal.OnAccent}, 0.1)
+            else
+                tween(b, {BackgroundColor3 = T.Ink, BackgroundTransparency = 0, TextColor3 = T.Glass}, 0.1)
+            end
             beginDrag(function() end, function()
                 if flyV == dirV then flyV = 0 end
-                tween(b, {BackgroundColor3 = T.Glass, BackgroundTransparency = cardT(), TextColor3 = T.Ink}, 0.2)
+                if AU.on then
+                    tween(b, {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = cardT(), TextColor3 = AU.pal.Text}, 0.2)
+                else
+                    tween(b, {BackgroundColor3 = T.Glass, BackgroundTransparency = cardT(), TextColor3 = T.Ink}, 0.2)
+                end
             end)
         end)
     end
@@ -1991,6 +2617,9 @@ makeSlider(MiscPage, "Float Height", "FloatHeight", -50, 300)
 -- ========== SAVE / LOAD CONFIGURATION ==========
 -- ========== SETTINGS TAB ==========
 makeSection(SettingsPage, "Window")
+makeDropdown(SettingsPage, "UI Style", "UIStyle", {"Aurora", "Classic"}, function(opt)
+    AU.setStyle(opt)
+end)
 makeToggle(SettingsPage, "Full Glass Mode", "GlassMode", function(on) applyGlass(on) end)
 makeSlider(SettingsPage, "Menu Width", "MenuWidth", 320, 700, function() applyLayout(false) end)
 makeSlider(SettingsPage, "Menu Height", "MenuHeight", 380, 850, function() applyLayout(false) end)
@@ -2057,6 +2686,7 @@ local function loadConfig()
     for _, refresh in pairs(uiRefreshers) do pcall(refresh) end
     pcall(applyJumpPower)
     pcall(applyGlass, Config.GlassMode)
+    pcall(AU.setStyle, Config.UIStyle)
     pcall(applyLayout, false)
     if espColorRefresh then pcall(espColorRefresh) end
     if refreshQuickDock then pcall(refreshQuickDock) end
@@ -2074,7 +2704,12 @@ end
     })
     local function report(ok, msg)
         status.Text = msg
-        status.TextColor3 = ok and T.Ink or T.Danger
+        if AU.on then
+            status.TextColor3 = ok and AU.pal.Text or AU.pal.Danger
+        else
+            status.TextColor3 = ok and T.Ink or T.Danger
+        end
+        AU.toast(msg, ok)
         if not ok then warn("[NovaXHub] " .. msg) end
     end
     makeButton(SettingsPage, "Save Configuration", false, function() report(saveConfig()) end)
@@ -2098,7 +2733,7 @@ do
     newLabel(card, {
         Position = UDim2.fromOffset(16, 0),
         Size = UDim2.new(1, -32, 1, 0),
-        Text = "NovaXHub v5.4\nNova Island UI. RightShift untuk buka/tutup.",
+        Text = "NovaXHub v6.0\nNova Island UI (Aurora / Classic). RightShift untuk buka/tutup.",
         TextSize = 12,
         TextColor3 = T.InkDim,
         TextWrapped = true,
@@ -2167,7 +2802,10 @@ quickDock = new("Frame", {
 }, ScreenGui)
 corner(quickDock, 16)
 local quickDockStroke = ustroke(quickDock, 1.4, 0.25, 0.12)
-skin(quickDock, {BackgroundTransparency = 0.22}, {BackgroundTransparency = 0.48})
+AU.glowStroke(quickDockStroke, 60, 0.35)
+skin(quickDock, {BackgroundTransparency = 0.22}, {BackgroundTransparency = 0.48},
+    {BackgroundColor3 = AU.pal.Bg, BackgroundTransparency = 0.1},
+    {BackgroundColor3 = AU.pal.Bg, BackgroundTransparency = 0.3})
 
 local quickGrip = new("TextButton", {
     Name = "DockGrip",
@@ -2180,7 +2818,7 @@ local quickGrip = new("TextButton", {
     TextColor3 = T.Ink,
     ZIndex = 103,
 }, quickDock)
-skin(quickGrip, {TextColor3 = T.Ink}, {TextColor3 = T.Glass})
+skin(quickGrip, {TextColor3 = T.Ink}, {TextColor3 = T.Glass}, {TextColor3 = AU.pal.Dim})
 
 for i, slotKey in ipairs(QUICK_SLOT_KEYS) do
     local row = new("TextButton", {
@@ -2195,7 +2833,8 @@ for i, slotKey in ipairs(QUICK_SLOT_KEYS) do
     }, quickDock)
     corner(row, 10)
     local rowStroke = ustroke(row, 1, 0.72, 0.55)
-    skin(row, {BackgroundTransparency = 0.72}, {BackgroundTransparency = 0.82})
+    skin(row, {BackgroundTransparency = 0.72}, {BackgroundTransparency = 0.82},
+        {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = 0.5})
 
     local label = newLabel(row, {
         Position = UDim2.fromOffset(7, 0),
@@ -2206,7 +2845,7 @@ for i, slotKey in ipairs(QUICK_SLOT_KEYS) do
         TextColor3 = T.Ink,
         ZIndex = 102,
     })
-    skin(label, {TextColor3 = T.Ink}, {TextColor3 = T.Glass})
+    skin(label, {TextColor3 = T.Ink}, {TextColor3 = T.Glass}, {TextColor3 = AU.pal.Dim})
 
     local trackF = new("Frame", {
         AnchorPoint = Vector2.new(1, 0.5),
@@ -2224,7 +2863,8 @@ for i, slotKey in ipairs(QUICK_SLOT_KEYS) do
         ZIndex = 103,
     }, trackF)
     corner(activeFill, 7)
-    skin(activeFill, {BackgroundColor3 = T.Ink}, {BackgroundColor3 = T.Glass})
+    skin(activeFill, {BackgroundColor3 = T.Ink}, {BackgroundColor3 = T.Glass}, {BackgroundColor3 = WHITE})
+    AU.accentGrad(activeFill, 0)
     local knob = new("Frame", {
         Position = UDim2.fromOffset(2, 2),
         Size = UDim2.fromOffset(10, 10),
@@ -2232,7 +2872,7 @@ for i, slotKey in ipairs(QUICK_SLOT_KEYS) do
         ZIndex = 104,
     }, trackF)
     corner(knob, 5)
-    local knobStroke = ustroke(knob, 0.8, 0.3, 0.55, {plain = true, gColor = T.Ink})
+    local knobStroke = ustroke(knob, 0.8, 0.3, 0.55, {plain = true, gColor = T.Ink, aT = 1})
     quickRows[i] = {
         row = row, label = label, track = trackF, activeFill = activeFill,
         knob = knob, stroke = rowStroke, slotKey = slotKey,
@@ -2258,12 +2898,12 @@ refreshQuickDock = function()
             entry.row.Position = UDim2.fromOffset(6, 31 + (shown - 1) * 36)
             entry.label.Text = feature.short
             local on = quickFeatureOn(featureName)
-            tween(entry.row, {BackgroundTransparency = on and (glassMode and 0.58 or 0.42) or (glassMode and 0.82 or 0.72)}, 0.16)
+            tween(entry.row, {BackgroundTransparency = AU.on and (on and 0.2 or 0.5) or (on and (glassMode and 0.58 or 0.42) or (glassMode and 0.82 or 0.72))}, 0.16)
             tween(entry.activeFill, {BackgroundTransparency = on and 0 or 1}, 0.16)
             tween(entry.knob, {Position = on and UDim2.fromOffset(13, 2) or UDim2.fromOffset(2, 2)}, 0.22, Enum.EasingStyle.Back)
-            tween(entry.track, {BackgroundColor3 = on and (glassMode and T.Glass or T.Ink) or T.Off}, 0.16)
-            tween(entry.label, {TextColor3 = glassMode and T.Glass or T.Ink}, 0.16)
-            tween(entry.stroke, {Transparency = on and 0.24 or 0.72}, 0.16)
+            tween(entry.track, {BackgroundColor3 = AU.on and AU.pal.Off or (on and (glassMode and T.Glass or T.Ink) or T.Off)}, 0.16)
+            tween(entry.label, {TextColor3 = AU.on and (on and AU.pal.Text or AU.pal.Dim) or (glassMode and T.Glass or T.Ink)}, 0.16)
+            tween(entry.stroke, {Transparency = AU.on and (on and 0.3 or 0.88) or (on and 0.24 or 0.72)}, 0.16)
         end
     end
     quickDock.Size = UDim2.fromOffset(94, math.max(42, 35 + shown * 36))
@@ -3482,6 +4122,17 @@ local function initPartESPManager()
     end))
 
     -- ---------- window: building blocks ----------
+    -- warna tombol aksen / state: ikut style aktif
+    local accentBtns = {}
+    local function btnCol(on)
+        if AU.on then
+            if on then return AU.pal.C1, AU.pal.OnAccent end
+            return AU.pal.Off, AU.pal.Dim
+        end
+        if on then return T.Ink, WHITE end
+        return T.Off, T.InkDim
+    end
+
     local function makeButton(parent, text, props)
         props = props or {}
         local radius = props.Radius or 9
@@ -3489,16 +4140,18 @@ local function initPartESPManager()
         props.Text = text
         props.Font = Enum.Font.GothamBold
         props.TextSize = props.TextSize or 11
-        props.BackgroundColor3 = props.BackgroundColor3 or T.Ink
-        props.TextColor3 = props.TextColor3 or WHITE
+        local isAccent = props.BackgroundColor3 == nil
+        local bg, fg = btnCol(true)
+        props.BackgroundColor3 = props.BackgroundColor3 or bg
+        props.TextColor3 = props.TextColor3 or fg
         local b = new("TextButton", props, parent)
         corner(b, radius)
+        if isAccent then table.insert(accentBtns, b) end
         return b
     end
 
     local function styleChip(btn, on)
-        btn.BackgroundColor3 = on and T.Ink or T.Off
-        btn.TextColor3 = on and WHITE or T.InkDim
+        btn.BackgroundColor3, btn.TextColor3 = btnCol(on)
     end
 
     local function refreshHeader()
@@ -3530,7 +4183,8 @@ local function initPartESPManager()
             local row = new("Frame", {
                 Name = "NXRow", LayoutOrder = 10 + idx,
                 Size = UDim2.new(1, 0, 0, 70),
-                BackgroundColor3 = T.Frost, BackgroundTransparency = 0.25,
+                BackgroundColor3 = AU.on and AU.pal.Raised or T.Frost,
+                BackgroundTransparency = AU.on and 0.4 or 0.25,
             }, scroll)
             corner(row, 12)
 
@@ -3599,7 +4253,9 @@ local function initPartESPManager()
         BackgroundColor3 = T.Glass, Text = "PART", Font = Enum.Font.GothamBlack, TextSize = 11,
     }, ScreenGui)
     corner(launcher, 23)
-    stroke(launcher, T.Ink, 1.5, 0.15)
+    skin(launcher, {BackgroundColor3 = T.Glass, TextColor3 = T.Text}, nil,
+        {BackgroundColor3 = AU.pal.Surface, TextColor3 = AU.pal.C1})
+    AU.glowStroke(stroke(launcher, T.Ink, 1.5, 0.15), 45, 0.2)
 
     manager = new("Frame", {
         Name = "PartESPManager",
@@ -3607,12 +4263,15 @@ local function initPartESPManager()
         BackgroundColor3 = T.Glass, BackgroundTransparency = 0.03, Visible = false,
     }, ScreenGui)
     corner(manager, 20)
-    stroke(manager, T.Ink, 1.5, 0.1)
+    skin(manager, {BackgroundColor3 = T.Glass, BackgroundTransparency = 0.03}, nil,
+        {BackgroundColor3 = AU.pal.Bg, BackgroundTransparency = 0.02})
+    AU.glowStroke(stroke(manager, T.Ink, 1.5, 0.1), 45, 0.3)
 
     local top = new("Frame", {
         Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = T.Frost, BackgroundTransparency = 0.35,
     }, manager)
     corner(top, 20)
+    skin(top, {BackgroundColor3 = T.Frost}, nil, {BackgroundColor3 = AU.pal.Raised, BackgroundTransparency = 0.3})
     newLabel(top, {
         Position = UDim2.fromOffset(16, 8), Size = UDim2.new(1, -140, 0, 20),
         Text = "PART ESP", Font = Enum.Font.GothamBlack, TextSize = 16,
@@ -3625,11 +4284,13 @@ local function initPartESPManager()
     local power = makeButton(top, "ON", {
         Position = UDim2.new(1, -112, 0, 13), Size = UDim2.fromOffset(52, 26), Radius = 13,
     })
+    local function applyPower()
+        power.Text = enabled and "ON" or "OFF"
+        power.BackgroundColor3, power.TextColor3 = btnCol(enabled)
+    end
     power.Activated:Connect(function()
         enabled = not enabled
-        power.Text = enabled and "ON" or "OFF"
-        power.BackgroundColor3 = enabled and T.Ink or T.Off
-        power.TextColor3 = enabled and WHITE or T.InkDim
+        applyPower()
     end)
     local close = makeButton(top, "×", {
         Position = UDim2.new(1, -52, 0, 13), Size = UDim2.fromOffset(34, 26),
@@ -3645,6 +4306,7 @@ local function initPartESPManager()
     layout.Padding = UDim.new(0, 8)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = scroll
+    skin(scroll, {ScrollBarImageColor3 = T.InkDim}, nil, {ScrollBarImageColor3 = AU.pal.Dim})
     padding(scroll, 0, 0, 4, 6)
 
     -- add card
@@ -3653,6 +4315,7 @@ local function initPartESPManager()
         BackgroundColor3 = T.Frost, BackgroundTransparency = 0.25,
     }, scroll)
     corner(addCard, 12)
+    skin(addCard, {BackgroundColor3 = T.Frost}, nil, {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.2})
 
     nameBox = new("TextBox", {
         Position = UDim2.fromOffset(10, 10), Size = UDim2.new(1, -78, 0, 32),
@@ -3662,6 +4325,8 @@ local function initPartESPManager()
     }, addCard)
     corner(nameBox, 9)
     padding(nameBox, 10, 0, 10, 0)
+    skin(nameBox, {BackgroundColor3 = T.Glass, TextColor3 = T.Ink, PlaceholderColor3 = T.InkDim}, nil,
+        {BackgroundColor3 = AU.pal.Bg, TextColor3 = AU.pal.Text, PlaceholderColor3 = AU.pal.Dim})
 
     local addBtn = makeButton(addCard, "ADD", {
         Position = UDim2.new(1, -62, 0, 10), Size = UDim2.fromOffset(52, 32),
@@ -3672,11 +4337,17 @@ local function initPartESPManager()
     findBtn = makeButton(addCard, "TOUCH FINDER: OFF", {
         Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -20, 0, 30),
     })
+    local function applyFinder()
+        findBtn.Text = "TOUCH FINDER: " .. (finderOn and "ON" or "OFF")
+        if finderOn then
+            findBtn.BackgroundColor3, findBtn.TextColor3 = T.Success, T.Ink
+        else
+            findBtn.BackgroundColor3, findBtn.TextColor3 = btnCol(true)
+        end
+    end
     findBtn.Activated:Connect(function()
         finderOn = not finderOn
-        findBtn.Text = "TOUCH FINDER: " .. (finderOn and "ON" or "OFF")
-        findBtn.BackgroundColor3 = finderOn and T.Success or T.Ink
-        findBtn.TextColor3 = finderOn and T.Ink or WHITE
+        applyFinder()
         setStatus(finderOn and "touch any part to capture its name" or "touch finder disabled")
     end)
 
@@ -3693,6 +4364,7 @@ local function initPartESPManager()
             BackgroundColor3 = T.Frost, BackgroundTransparency = 0.25,
         }, scroll)
         corner(card, 12)
+        skin(card, {BackgroundColor3 = T.Frost}, nil, {BackgroundColor3 = AU.pal.Surface, BackgroundTransparency = 0.2})
         newLabel(card, {
             Position = UDim2.fromOffset(12, 8), Size = UDim2.new(0.5, 0, 0, 16),
             Text = "Range", Font = Enum.Font.GothamBold, TextSize = 12,
@@ -3706,14 +4378,16 @@ local function initPartESPManager()
             BackgroundColor3 = T.Off,
         }, card)
         corner(bar, 3)
+        skin(bar, {BackgroundColor3 = T.Off}, nil, {BackgroundColor3 = AU.pal.Off})
         local fill = new("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = T.Ink}, bar)
         corner(fill, 3)
+        skin(fill, {BackgroundColor3 = T.Ink}, nil, {BackgroundColor3 = AU.pal.C1})
         local knob = new("Frame", {
             Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = T.Glass,
         }, bar)
         corner(knob, 8)
-        stroke(knob, T.Ink, 1.5)
+        skin(stroke(knob, T.Ink, 1.5), {Color = T.Ink}, nil, {Color = AU.pal.C1})
         local hit = new("TextButton", {
             Position = UDim2.fromOffset(-8, -12), Size = UDim2.new(1, 16, 0, 30),
             BackgroundTransparency = 1, Text = "",
@@ -3765,6 +4439,21 @@ local function initPartESPManager()
     end
 
     rebuildList()
+
+    -- ikut ganti style Aurora <-> Classic
+    table.insert(glassHooks, function()
+        for i = #accentBtns, 1, -1 do
+            local b = accentBtns[i]
+            if b.Parent then
+                b.BackgroundColor3, b.TextColor3 = btnCol(true)
+            else
+                table.remove(accentBtns, i)
+            end
+        end
+        applyPower()
+        applyFinder()
+        rebuildList()
+    end)
 
     launcher.Activated:Connect(function()
         managerOpen = not managerOpen
@@ -3893,5 +4582,13 @@ _G.NovaXHub_Cleanup = unloadHub
 -- ========== INIT ==========
 bindCamera()
 applyLayout(true)
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(AU.styleFile) then
+        local s = tostring(readfile(AU.styleFile)):gsub("%s+", "")
+        if s == "Aurora" or s == "Classic" then Config.UIStyle = s end
+    end
+end)
+if uiRefreshers.UIStyle then pcall(uiRefreshers.UIStyle) end
+AU.setStyle(Config.UIStyle, true)
 selectTab("Visual", true)
 setMenu(true)
